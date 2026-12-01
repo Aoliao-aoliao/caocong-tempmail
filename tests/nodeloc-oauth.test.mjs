@@ -16,12 +16,19 @@ test('NodeLoc canonical configuration and fixed authorization scope',()=>{
   const u=new URL(authorizationUrl(config,'state'));assert.equal(u.origin,'https://www.nodeloc.com');assert.equal(u.pathname,'/oauth-provider/authorize');assert.equal(u.searchParams.get('state'),'state');assert.equal(u.searchParams.get('scope'),'openid profile email');assert.equal(u.searchParams.get('redirect_uri'),config.origin+'/api/auth/nodeloc/callback');assert.ok(!u.href.includes(config.clientSecret));
 });
 test('NodeLoc stable identity and email are validated without trusting claimed verified/sub fields',()=>{
-  assert.deepEqual(checkedIdentity({id:123,email:' User@example.test ',username:'user',sub:'attacker'}),{subject:'123',email:'user@example.test',username:'user',trustLevel:null});
+  assert.deepEqual(checkedIdentity({id:123,email:' User@example.test ',username:'user',sub:'attacker'}),{subject:'123',email:'user@example.test',username:'user',trustLevel:null,tierName:''});
+  assert.equal(checkedIdentity({sub:'123',email:'a@b.com'}).subject,'123');
+  for(const sub of ['0','0123','12a','-1',' 123','99999999999999999',123])assert.throws(()=>checkedIdentity({sub,email:'a@b.com'}));
+  const warn=console.warn,logged=[];console.warn=m=>logged.push(String(m));
+  try{assert.throws(()=>checkedIdentity({id:'123',email:'secret@example.test',username:'private-name'}));}finally{console.warn=warn;}
+  assert.equal(logged.length,1);assert.match(logged[0],/id:string/);assert.ok(!/secret@example|private-name|123/.test(logged[0]));
   for(const value of [{id:'123',email:'a@b.com'},{id:0,email:'a@b.com'},{id:Number.MAX_SAFE_INTEGER+1,email:'a@b.com'},{id:1,email:'a\nb@c.com'},{id:1},{id:1,email:'<script>@c.com'}])assert.throws(()=>checkedIdentity(value));
 });
 test('NodeLoc trust levels accept only official integer levels, including zero',()=>{
-  for(const level of [0,1,2,3,4])assert.equal(checkedIdentity({id:1,email:'a@b.com',trust_level:level}).trustLevel,level);
-  for(const level of [undefined,null,'2',-1,5,1.5,{},'<script>'])assert.equal(checkedIdentity({id:1,email:'a@b.com',trust_level:level}).trustLevel,null);
+  for(const level of [0,1,2,3,4,5,6,7,8])assert.equal(checkedIdentity({id:1,email:'a@b.com',trust_level:level}).trustLevel,level);
+  for(const level of [undefined,null,'2',-1,9,1.5,{},'<script>'])assert.equal(checkedIdentity({id:1,email:'a@b.com',trust_level:level}).trustLevel,null);
+  assert.equal(checkedIdentity({id:1,email:'a@b.com',trust_level:8,tier_name:'传奇<b>\n'}).tierName,'传奇b');
+  assert.equal(checkedIdentity({id:1,email:'a@b.com',tier_name:5}).tierName,'');
 });
 
 test('NodeLoc exchange bounds data, fixes endpoints, blocks redirects and hides provider secrets/errors',async()=>{

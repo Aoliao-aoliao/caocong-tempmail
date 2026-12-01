@@ -20,13 +20,27 @@ export function authorizationUrl(config,state){
   u.search=new URLSearchParams({client_id:config.clientId,redirect_uri:config.origin+NODELOC_CALLBACK_PATH,response_type:'code',scope:'openid profile email',state}).toString();
   return u.href;
 }
+// NodeLoc trust levels: TL0 青铜 ... TL8 传奇 (nine tiers since 2026-12-01).
+export const NODELOC_MAX_TRUST_LEVEL=8;
+// Field names and JSON types only, never values: safe to log when userinfo is rejected.
+const userinfoShape=value=>value&&typeof value==='object'&&!Array.isArray(value)?Object.keys(value).slice(0,40).map(k=>k.slice(0,40)+':'+(value[k]===null?'null':Array.isArray(value[k])?'array':typeof value[k])).join(','):(value===null?'null':Array.isArray(value)?'array':typeof value);
+const rejectUserinfo=(value,message)=>{console.warn('[nodeloc-oauth] userinfo rejected; fields='+userinfoShape(value));return oauthError(message,503);};
+// Stable account id: the numeric `id`; only when it is absent, the OIDC `sub`
+// as a canonical decimal string. Usernames and emails are never identifiers.
+function accountId(value){
+  if(value.id!==undefined)return Number.isSafeInteger(value.id)&&value.id>0?value.id:null;
+  if(typeof value.sub!=='string'||!/^[1-9][0-9]{0,15}$/.test(value.sub))return null;
+  const id=Number(value.sub);return Number.isSafeInteger(id)?id:null;
+}
 export function checkedIdentity(value){
-  if(!value||!Number.isSafeInteger(value.id)||value.id<=0)throw oauthError('NodeLoc 返回的身份无效，请重新授权。',503);
+  const id=value&&typeof value==='object'&&!Array.isArray(value)?accountId(value):null;
+  if(id===null)throw rejectUserinfo(value,'NodeLoc 返回的身份无效，请重新授权。');
   const email=typeof value.email==='string'?value.email.trim().toLowerCase():'';
-  if(email.length>254||!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email))throw oauthError('NodeLoc 未返回有效邮箱，请确认应用的 email 权限已通过审核。',503);
+  if(email.length>254||!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email))throw rejectUserinfo(value,'NodeLoc 未返回有效邮箱，请确认应用的 email 权限已通过审核。');
   const username=typeof value.username==='string'?value.username.slice(0,128):'';
-  const trustLevel=Number.isInteger(value.trust_level)&&value.trust_level>=0&&value.trust_level<=4?value.trust_level:null;
-  return {subject:String(value.id),email,username,trustLevel};
+  const trustLevel=Number.isInteger(value.trust_level)&&value.trust_level>=0&&value.trust_level<=NODELOC_MAX_TRUST_LEVEL?value.trust_level:null;
+  const tierName=typeof value.tier_name==='string'?value.tier_name.replace(/[\u0000-\u001f\u007f<>]/g,'').trim().slice(0,32):'';
+  return {subject:String(id),email,username,trustLevel,tierName};
 }
 // Fixed official endpoints, no redirects, bounded bodies and generic errors.
 export async function exchangeIdentity(config,code,{fetcher=fetch}={}){

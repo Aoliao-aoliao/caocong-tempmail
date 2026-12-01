@@ -77,22 +77,43 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
           unset SSH_PRIVATE_KEY
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          # The server pins this key to scripts/deploy-gate.sh: it accepts only
-          # "upload <sha>" (image archive on stdin) and "deploy <sha>".
+          # The server pins this key to scripts/deploy-gate.sh, which accepts only
+          # part/assemble/deploy/status requests for this release.
           opts=(-F /dev/null -i "$ssh_dir/key" -o IdentitiesOnly=yes -o IdentityAgent=none
             -o PreferredAuthentications=publickey -o BatchMode=yes
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
             -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o LogLevel=ERROR
-            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           target="$SSH_USER@$SSH_HOST"
-          uploaded=false
-          for attempt in 1 2 3; do
-            if tar -C release -cf - nodemail-image.tar.gz nodemail-image.tar.gz.sha256 |
-               ssh "${opts[@]}" -p "$SSH_PORT" "$target" "upload $GITHUB_SHA"; then
-              uploaded=true; break
-            fi
-            echo "Release upload attempt $attempt failed; retrying" >&2
-            sleep $((attempt * 10))
+          gate() { ssh "${opts[@]}" -p "$SSH_PORT" "$target" "$@"; }
+          retry() {
+            local attempt
+            for attempt in 1 2 3 4 5 6; do "$@" && return 0; echo "Attempt $attempt failed; retrying" >&2; sleep $((attempt * 5)); done
+            return 1
+          }
+          # The server's network resets long transfers: send small verified chunks.
+          parts_dir=$(mktemp -d "$RUNNER_TEMP/nodemail-parts.XXXXXX")
+          split -b 16M -d -a 2 release/nodemail-image.tar.gz "$parts_dir/part-"
+          # Each attempt must reopen the chunk, so the redirect lives inside.
+          send_part() { gate "part $GITHUB_SHA $2 $3" < "$1"; }
+          count=0
+          for part in "$parts_dir"/part-*; do
+            index=${part##*-}
+            digest=$(sha256sum "$part" | cut -d ' ' -f 1)
+            retry send_part "$part" "$index" "$digest"
+            count=$((count + 1))
           done
-          [[ "$uploaded" = true ]]
-          ssh "${opts[@]}" -p "$SSH_PORT" "$target" "deploy $GITHUB_SHA"
+          image_digest=$(cut -d ' ' -f 1 release/nodemail-image.tar.gz.sha256)
+          retry gate "assemble $GITHUB_SHA $count $image_digest"
+          # The deployment runs detached on the server; poll until it finishes.
+          retry gate "deploy $GITHUB_SHA"
+          for poll in $(seq 1 120); do
+            sleep 10
+            set +e; gate "status $GITHUB_SHA"; code=$?; set -e
+            case "$code" in
+              0) exit 0 ;;
+              1) echo 'Deployment failed on the server (previous release restored if it had started)' >&2; exit 1 ;;
+            esac
+          done
+          echo 'Timed out waiting for the deployment to finish' >&2
+          exit 1

@@ -50,7 +50,7 @@ jobs:
       - run: npm run check
       - run: npm run test:offline
       - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
-      - run: bash -n scripts/deploy.sh scripts/transfer_release.sh
+      - run: bash -n scripts/deploy.sh scripts/deploy-gate.sh
       - run: npm run build
       - run: npm audit
       - name: Fresh installation in disposable local MySQL

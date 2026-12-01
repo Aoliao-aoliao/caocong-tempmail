@@ -56,16 +56,12 @@ jobs:
       - name: Verify artifact
         working-directory: release
         run: sha256sum -c nodemail-image.tar.gz.sha256
-      - name: Install password authentication helper
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y sshpass
-      - name: Transfer release and deploy only NodeMail
+      - name: Upload release and deploy only NodeMail
         env:
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
           SSH_PORT: ${{ secrets.DEPLOY_PORT }}
           SSH_USER: ${{ secrets.DEPLOY_USER }}
-          SSHPASS: ${{ secrets.DEPLOY_PASSWORD }}
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         shell: bash
         run: |
@@ -74,19 +70,29 @@ jobs:
           [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
           test "$SSH_USER" = root
           [[ "$SSH_PORT" =~ ^[0-9]+$ ]] && (( SSH_PORT >= 1 && SSH_PORT <= 65535 ))
-          test -n "$SSHPASS" && test -n "$SSH_KNOWN_HOSTS"
+          test -n "$SSH_PRIVATE_KEY" && test -n "$SSH_KNOWN_HOSTS"
           umask 077
           ssh_dir=$(mktemp -d "$RUNNER_TEMP/nodemail-ssh.XXXXXX")
           trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          unset SSH_PRIVATE_KEY
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          opts=(-o PreferredAuthentications=password -o PubkeyAuthentication=no
-            -o KbdInteractiveAuthentication=no -o BatchMode=no -o NumberOfPasswordPrompts=1
+          # The server pins this key to scripts/deploy-gate.sh: it accepts only
+          # "upload <sha>" (image archive on stdin) and "deploy <sha>".
+          opts=(-F /dev/null -i "$ssh_dir/key" -o IdentitiesOnly=yes -o IdentityAgent=none
+            -o PreferredAuthentications=publickey -o BatchMode=yes
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
-            -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no
-            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+            -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o LogLevel=ERROR
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           target="$SSH_USER@$SSH_HOST"
-          # Do not create or initialize a production checkout.
-          sshpass -e ssh "${opts[@]}" -p "$SSH_PORT" "$target" "test -f /opt/nodemail/.deploy/READY && mkdir -p /opt/nodemail/.deploy/incoming/$GITHUB_SHA"
-          source scripts/transfer_release.sh
-          transfer_release
-          sshpass -e ssh "${opts[@]}" -p "$SSH_PORT" "$target" "bash /opt/nodemail/.deploy/incoming/$GITHUB_SHA/deploy.sh $GITHUB_SHA"
+          uploaded=false
+          for attempt in 1 2 3; do
+            if tar -C release -cf - nodemail-image.tar.gz nodemail-image.tar.gz.sha256 |
+               ssh "${opts[@]}" -p "$SSH_PORT" "$target" "upload $GITHUB_SHA"; then
+              uploaded=true; break
+            fi
+            echo "Release upload attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 10))
+          done
+          [[ "$uploaded" = true ]]
+          ssh "${opts[@]}" -p "$SSH_PORT" "$target" "deploy $GITHUB_SHA"

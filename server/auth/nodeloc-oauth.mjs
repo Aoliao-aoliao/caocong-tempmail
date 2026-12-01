@@ -105,7 +105,7 @@ export function createNodelocOAuthService({database=openDatabase,exchange=exchan
         }
         if(!mapping)await write(c,identityKey(identity.subject),seal({userId:Number(user.id)}));
         // Only server-verified provider data updates the display snapshot; no local privileges depend on it.
-        await write(c,userKey(user.id),seal({subject:identity.subject,username:identity.username,trustLevel:identity.trustLevel??null}));
+        await write(c,userKey(user.id),seal({subject:identity.subject,username:identity.username,trustLevel:identity.trustLevel??null,tierName:identity.tierName||''}));
         if(flow.mode==='login'){
           await c.execute('DELETE FROM sessions WHERE expires_at<=UTC_TIMESTAMP(3)');
           await c.execute('INSERT INTO sessions(id,user_id,token_hash,ip_address,user_agent,expires_at) VALUES (?,?,?,?,?,?)',[randomUUID(),user.id,hash(token),String(ipAddress||'').slice(0,45)||null,String(userAgent||'').slice(0,500)||null,new Date(Date.now()+maxAge*1000)]);
@@ -113,7 +113,7 @@ export function createNodelocOAuthService({database=openDatabase,exchange=exchan
         await c.commit();return {mode:flow.mode,token:flow.mode==='login'?token:null,maxAge};
       }catch(e){await c.rollback();if(e?.code==='ER_DUP_ENTRY')throw oauthError('该邮箱已有本站账户，请先用原方式登录，再到用户中心绑定 NodeLoc。',409);throw e;}finally{c.release();}
     },
-    async binding(userId,origin){const c=await database();try{const config=await read(c,NODELOC_CONFIG_KEY),v=await read(c,userKey(userId)),profile=v?unseal(v):null;return {available:Boolean(config?.enabled&&config.secret&&config.origin===origin),bound:Boolean(v),username:profile?.username||'',trustLevel:profile?.trustLevel??null};}finally{c.release();}},
+    async binding(userId,origin){const c=await database();try{const config=await read(c,NODELOC_CONFIG_KEY),v=await read(c,userKey(userId)),profile=v?unseal(v):null;return {available:Boolean(config?.enabled&&config.secret&&config.origin===origin),bound:Boolean(v),username:profile?.username||'',trustLevel:profile?.trustLevel??null,tierName:typeof profile?.tierName==='string'?profile.tierName:''};}finally{c.release();}},
     async unlink(userId,password){const c=await database();try{await c.beginTransaction();await lockedConfig(c);const user=await actor(c,userId);
       if(typeof password!=='string'||password.length>255||!verifyPassword(password,user.password_hash))throw oauthError('请填写本站登录密码；未设置密码请先通过忘记密码完成设置。',403);
       await removeNodelocBinding(c,userId);

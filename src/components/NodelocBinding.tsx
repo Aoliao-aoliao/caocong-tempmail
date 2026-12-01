@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {useTranslator} from '../lib/useTranslator';
 import '../styles/nodeloc-oauth.css';
-type State={available:boolean;bound:boolean;username:string;trustLevel:number|null};
+type State={available:boolean;bound:boolean;username:string;trustLevel:number|null;tierName?:string};
 export default function NodelocBinding(){
   const t=useTranslator(),dialog=useRef<HTMLDialogElement>(null),lock=useRef(false);
   const [state,setState]=useState<State|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[password,setPassword]=useState('');
@@ -13,7 +13,7 @@ export default function NodelocBinding(){
   function unlink(e:FormEvent){e.preventDefault();void run(true);}
   if(!state?.available&&!state?.bound&&!message)return null;
   return <div className="account-config-item nodeloc-account"><dt>NodeLoc</dt><dd><strong>{state?.bound?(state.username||t('已绑定')):t('未绑定')}</strong>
-    {state?.bound&&<span className="nodeloc-level">{t('社区等级')} · {state.trustLevel===null||state.trustLevel===undefined?t('待同步'):`TL${state.trustLevel}`}</span>}
+    {state?.bound&&<span className="nodeloc-level">{t('社区等级')} · {state.trustLevel===null||state.trustLevel===undefined?t('待同步'):state.tierName?`${state.tierName} (TL${state.trustLevel})`:`TL${state.trustLevel}`}</span>}
     {state?.bound&&state.available&&<button className="nodeloc-bind-action" disabled={busy} onClick={()=>void run(false,true)}>{t('更新社区资料')}</button>}
     {state?.bound?<button className="nodeloc-bind-action" disabled={busy} onClick={()=>{setMessage('');dialog.current?.showModal();}}>{t('解除绑定')}</button>:<button className="nodeloc-bind-action" disabled={busy||!state?.available} onClick={()=>void run()}>{t('绑定 NodeLoc')}</button>}</dd>
     {state?.bound&&<small className="nodeloc-profile-note">{t('等级来自最近一次 NodeLoc 授权，可更新社区资料同步。')}</small>}
